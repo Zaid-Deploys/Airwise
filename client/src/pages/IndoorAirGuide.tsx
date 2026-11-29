@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 import { usePreferences } from '../store/preferences.js';
 import { api } from '../services/api.js';
-import type { IndoorRecommendation, RoomType } from '../types/index.js';
+import { useApiData } from '../hooks/use-api-data.js';
+import type { RoomType } from '../types/index.js';
 import { RoomCard } from '../components/indoor/RoomCard.js';
 import { Card } from '../components/ui/Card.js';
 import { CardSkeleton } from '../components/ui/Skeleton.js';
@@ -17,30 +18,26 @@ import {
 
 export const IndoorAirGuidePage: React.FC = () => {
   const { preferences } = usePreferences();
-  const [recommendations, setRecommendations] = useState<IndoorRecommendation[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [selectedRoom, setSelectedRoom] = useState<RoomType | 'all'>('all');
 
-  const fetchIndoor = useCallback(async () => {
-    if (!preferences) return;
-    setLoading(true);
-    setError(null);
-
-    try {
-      const res = await api.getIndoorRecommendations(preferences);
-      setRecommendations(res);
-    } catch (err) {
-      console.error('Failed to load indoor recommendations:', err);
-      setError(err instanceof Error ? err.message : 'Could not generate indoor air guide');
-    } finally {
-      setLoading(false);
-    }
+  const fetcher = useCallback(() => {
+    if (!preferences) throw new Error('Preferences not configured');
+    return api.getIndoorRecommendations(preferences);
   }, [preferences]);
 
-  useEffect(() => {
-    fetchIndoor();
-  }, [fetchIndoor]);
+  const {
+    data: recommendationsData,
+    loading,
+    error,
+    refetch: fetchIndoor,
+  } = useApiData({
+    fetcher,
+    enabled: Boolean(preferences),
+    errorMessage: 'Could not generate indoor air guide',
+    initialData: [],
+  });
+
+  const recommendations = recommendationsData ?? [];
 
   if (!preferences) {
     return (

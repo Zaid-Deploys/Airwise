@@ -21,7 +21,44 @@ import type {
   DailyActionPlan,
   ChatMessage,
   Recommendation,
+  RecommendationPriority,
+  RecommendationCategory,
+  ImpactType,
 } from '../types/index.js';
+import { generateDeterministicChatFallback } from './chat-fallback-templates.js';
+
+// Re-export fallback generator for module consumers if needed
+export { generateDeterministicChatFallback };
+
+// ============================================
+// AI Hyperparameters & Tuning Constants
+// ============================================
+const AI_PLAN_TEMPERATURE = 0.2; // Low temperature for high consistency and adherence to safety
+const AI_CHAT_TEMPERATURE = 0.3; // Slight creativity while maintaining factual accuracy
+const AI_CHAT_MAX_TOKENS = 800;
+const CONVERSATION_HISTORY_LIMIT = 6;
+
+// ============================================
+// Recommendation Validation Sets
+// ============================================
+const VALID_PRIORITIES = new Set<RecommendationPriority>(['critical', 'high', 'medium', 'low']);
+const VALID_CATEGORIES = new Set<RecommendationCategory>([
+  'outdoor_activity',
+  'commute',
+  'ventilation',
+  'indoor_air',
+  'exercise',
+  'children',
+  'cooking',
+  'sustainable',
+  'general',
+]);
+const VALID_IMPACT_TYPES = new Set<ImpactType>([
+  'exposure_reduction',
+  'emission_reduction',
+  'both',
+  'health_benefit',
+]);
 
 /**
  * Shared Gemini JSON schema for a single recommendation item.
@@ -140,6 +177,52 @@ Base Plan Night Items: ${basePlan.night.length}`;
 }
 
 /**
+ * Type-safely map raw JSON items from Gemini response to Recommendation objects.
+ */
+function mapGeminiItems(
+  items: unknown,
+  time: 'morning' | 'afternoon' | 'evening' | 'night'
+): Recommendation[] {
+  if (!Array.isArray(items)) return [];
+
+  return items.map((rawItem: unknown, idx: number): Recommendation => {
+    const item = typeof rawItem === 'object' && rawItem !== null
+      ? (rawItem as Record<string, unknown>)
+      : {};
+
+    const rawPriority = String(item.priority || '');
+    const priority: RecommendationPriority = VALID_PRIORITIES.has(rawPriority as RecommendationPriority)
+      ? (rawPriority as RecommendationPriority)
+      : 'medium';
+
+    const rawCategory = String(item.category || '');
+    const category: RecommendationCategory = VALID_CATEGORIES.has(rawCategory as RecommendationCategory)
+      ? (rawCategory as RecommendationCategory)
+      : 'general';
+
+    const rawImpact = String(item.impactType || '');
+    const impactType: ImpactType = VALID_IMPACT_TYPES.has(rawImpact as ImpactType)
+      ? (rawImpact as ImpactType)
+      : 'exposure_reduction';
+
+    return {
+      id: `ai-${time}-${idx}-${Date.now().toString(36)}`,
+      action: String(item.action || ''),
+      reason: String(item.reason || ''),
+      context: String(item.context || ''),
+      expectedBenefit: String(item.expectedBenefit || ''),
+      limitation: String(item.limitation || ''),
+      source: item.source ? String(item.source) : 'CPCB & WHO Environmental Health Guidelines',
+      priority,
+      category,
+      timeOfDay: time,
+      impactType,
+      isCompleted: false,
+    };
+  });
+}
+
+/**
  * Generate AI-enhanced action plan with deterministic fallback
  */
 export async function generateAiPlan(
@@ -165,7 +248,7 @@ export async function generateAiPlan(
       contents: prompt,
       config: {
         systemInstruction: 'You are AIRWISE, a world-class urban air quality and public health engineering assistant. Always follow CPCB and WHO scientific consensus.',
-        temperature: 0.2, // Low temperature for high consistency and adherence to safety
+        temperature: AI_PLAN_TEMPERATURE,
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -190,25 +273,6 @@ export async function generateAiPlan(
 
     const parsed = JSON.parse(response.text) as Record<string, unknown>;
 
-    // Map Gemini response items into typed Recommendation objects
-    const mapItems = (items: unknown, time: 'morning' | 'afternoon' | 'evening' | 'night'): Recommendation[] => {
-      if (!Array.isArray(items)) return [];
-      return items.map((item: Record<string, unknown>, idx: number) => ({
-        id: `ai-${time}-${idx}-${Date.now().toString(36)}`,
-        action: String(item.action || ''),
-        reason: String(item.reason || ''),
-        context: String(item.context || ''),
-        expectedBenefit: String(item.expectedBenefit || ''),
-        limitation: String(item.limitation || ''),
-        source: item.source ? String(item.source) : 'CPCB & WHO Environmental Health Guidelines',
-        priority: (item.priority as Recommendation['priority']) || 'medium',
-        category: (item.category as Recommendation['category']) || 'general',
-        timeOfDay: time,
-        impactType: (item.impactType as Recommendation['impactType']) || 'exposure_reduction',
-        isCompleted: false,
-      }));
-    };
-
     return {
       date: basePlan.date,
       location: basePlan.location,
@@ -217,10 +281,10 @@ export async function generateAiPlan(
       generatedAt: new Date().toISOString(),
       isAiGenerated: true,
       isFallback: false,
-      morning: mapItems(parsed.morning, 'morning'),
-      afternoon: mapItems(parsed.afternoon, 'afternoon'),
-      evening: mapItems(parsed.evening, 'evening'),
-      night: mapItems(parsed.night, 'night'),
+      morning: mapGeminiItems(parsed.morning, 'morning'),
+      afternoon: mapGeminiItems(parsed.afternoon, 'afternoon'),
+      evening: mapGeminiItems(parsed.evening, 'evening'),
+      night: mapGeminiItems(parsed.night, 'night'),
       summary: (parsed.summary as string) || basePlan.summary,
       keyMessage: (parsed.keyMessage as string) || basePlan.keyMessage,
     };
@@ -281,7 +345,7 @@ CRITICAL GUIDELINES:
 
   try {
     const historyText = conversationHistory
-      .slice(-6)
+      .slice(-CONVERSATION_HISTORY_LIMIT)
       .map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
       .join('\n\n');
 
@@ -294,8 +358,8 @@ CRITICAL GUIDELINES:
       contents,
       config: {
         systemInstruction: contextPrompt,
-        temperature: 0.3,
-        maxOutputTokens: 800,
+        temperature: AI_CHAT_TEMPERATURE,
+        maxOutputTokens: AI_CHAT_MAX_TOKENS,
       },
     });
 
@@ -321,45 +385,4 @@ CRITICAL GUIDELINES:
       sources: ['CPCB NAQI Standard (2014)', 'WHO Air Quality Guidelines'],
     };
   }
-}
-
-/**
- * Deterministic fallback logic for common user queries when Gemini is offline
- */
-function generateDeterministicChatFallback(
-  message: string,
-  aqData: AirQualityData | null,
-  preferences: UserPreferences
-): string {
-  const lower = message.toLowerCase();
-  const aqi = aqData?.aqi ?? 250;
-  const category = aqData?.category ?? 'Poor';
-  const city = preferences.location.city;
-
-  if (lower.includes('exercise') || lower.includes('run') || lower.includes('walk') || lower.includes('jog') || lower.includes('outside')) {
-    if (category === 'Severe' || category === 'Very Poor') {
-      return `### Outdoor Exercise Advisory for ${city} (AQI: ${aqi} — ${category})\n\n**Recommendation: Avoid all strenuous outdoor exercise today.**\n\nWhen exercising vigorously outdoors in high air pollution, your respiration rate increases 3-5x, drawing fine PM2.5 and toxic aerosols deep into the alveolar regions of your lungs where they can enter the bloodstream.\n\n* **Indoor Alternatives:** Gentle yoga, indoor bodyweight exercises, or mobility workouts.\n* **Timing:** Do not attempt early morning runs as winter temperature inversions trap smog at ground level.\n* **Evidence:** CPCB and WHO guidelines advise that the cardiovascular benefits of exercise are negated by acute particulate inhalation at AQI > 200.`;
-    }
-    if (category === 'Poor') {
-      return `### Exercise Guidance for ${city} (AQI: ${aqi} — ${category})\n\n**Recommendation: Shift workout indoors or postpone to early afternoon.**\n\nAir quality is currently in the Poor category. While brief outdoor walks are acceptable for healthy individuals, prolonged aerobic exercise (running, cycling) will cause throat irritation and increased oxidative lung stress.\n\n* **Safe Action:** Exercise indoors, or wait until 1:00 PM – 3:30 PM when solar heating raises the atmospheric boundary layer, reducing ground-level pollution concentrations.`;
-    }
-    return `### Exercise Guidance for ${city} (AQI: ${aqi} — ${category})\n\n**Recommendation: Outdoor exercise is generally acceptable.**\n\nAir quality is in the ${category} category. You can proceed with your regular outdoor ${preferences.lifestyle.exerciseType} routine. Choose green parks and tree-lined avenues rather than roadsides with heavy motor traffic.`;
-  }
-
-  if (lower.includes('ventilate') || lower.includes('window') || lower.includes('fresh air')) {
-    if (category === 'Poor' || category === 'Very Poor' || category === 'Severe') {
-      return `### Ventilation Advisory for ${city} (AQI: ${aqi} — ${category})\n\n**Recommendation: Keep windows and balcony doors sealed.**\n\nOutdoor air contains dangerous concentrations of fine particulate matter (PM2.5). Opening windows in the morning or evening rush hours will rapidly compromise your indoor living areas.\n\n* **Optimal Window:** If indoor spaces feel stuffy, crack cross-ventilation windows for only 10–15 minutes between 1:00 PM and 3:00 PM (when ambient dispersion is at its peak).\n* **Cooking:** Ensure your kitchen exhaust fan is operating whenever cooking to expel indoor combustion gases without opening outside windows.`;
-    }
-    return `### Ventilation Guidance for ${city} (AQI: ${aqi} — ${category})\n\n**Recommendation: Open windows for 20–30 minutes for cross-ventilation.**\n\nWith ${category} air quality (${aqi}), natural morning ventilation will refresh stale indoor air, flush out accumulated CO2 from overnight sleep, and reduce volatile organic compounds (VOCs).`;
-  }
-
-  if (lower.includes('purifier') || lower.includes('filter') || lower.includes('indoor')) {
-    return `### Indoor Air Quality & Purifier Best Practices\n\n1. **Purifier Placement:** Place the unit in the bedroom or living area at least 30 cm away from walls and curtains so airflow is unobstructed.\n2. **Run Time:** Air purifiers are most effective when run continuously on low/auto mode with closed doors and windows.\n3. **Without a Purifier:** \n   - Wet-mop floors with microfiber cloths (never dry-sweep with brooms, which resuspends settled PM2.5 for hours).\n   - Avoid burning incense (agarbatti), dhoop, and mosquito coils inside closed spaces.\n   - Seal micro-cracks under exterior doors with draft stoppers.`;
-  }
-
-  if (lower.includes('commute') || lower.includes('travel') || lower.includes('mask') || lower.includes('n95')) {
-    return `### Commute & Respiratory Protection Guide\n\n* **Mask Type:** Only certified **N95 / FFP2 / KN95** respirators with an airtight perimeter seal provide protection against PM2.5 particles. Surgical masks and cloth bandanas allow >70% of fine particles to leak around the sides.\n* **In-Car Travel:** Turn car AC to **Recirculation Mode** to stop drawing contaminated outside air into the passenger compartment.\n* **Two-Wheelers & Autos:** Always wear your N95 respirator snugly over your nose and chin to shield against intense ground-level diesel particulate exhaust in stop-and-go traffic.`;
-  }
-
-  return `### AIRWISE Assistant for ${city}\n\nCurrent ambient conditions in **${city}** are at **AQI ${aqi} (${category})** with **${aqData?.prominentPollutant.toUpperCase() ?? 'PM2.5'}** as the dominant pollutant.\n\n* **Daily Plan:** Review your personalized Daily Action Plan for tailored morning, afternoon, evening, and night recommendations.\n* **Indoor Air:** Check the Indoor Air Guide for room-by-room pollutant reduction advice.\n* **Sustainable Alternatives:** Explore low-emission transportation and household alternatives that reduce your carbon footprint while guarding your respiratory health.\n\n*Feel free to ask specific questions about your daily commute, exercise schedule, window ventilation timing, or indoor purifier setup!*`;
 }

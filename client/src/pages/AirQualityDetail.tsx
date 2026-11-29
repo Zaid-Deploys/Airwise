@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback } from 'react';
 import { usePreferences } from '../store/preferences.js';
 import { api } from '../services/api.js';
-import type { AirQualityData } from '../types/index.js';
+import { useApiData } from '../hooks/use-api-data.js';
 import { AqiDisplay } from '../components/air-quality/AqiDisplay.js';
 import { PollutantGrid } from '../components/air-quality/PollutantGrid.js';
 import { HourlyForecast } from '../components/air-quality/HourlyForecast.js';
@@ -12,33 +12,24 @@ import { BookOpen, HelpCircle, Layers, Info } from 'lucide-react';
 
 export const AirQualityDetailPage: React.FC = () => {
   const { preferences } = usePreferences();
-  const [data, setData] = useState<AirQualityData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
 
-  const fetchAqi = useCallback(async (isManual = false) => {
-    if (!preferences) return;
-    if (isManual) setRefreshing(true);
-    else setLoading(true);
-    setError(null);
-
-    try {
-      const { latitude, longitude, city } = preferences.location;
-      const res = await api.getAirQuality(latitude, longitude, city);
-      setData(res);
-    } catch (err) {
-      console.error('Failed to load air quality detail:', err);
-      setError(err instanceof Error ? err.message : 'Failed to fetch air quality detail');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+  const fetcher = useCallback(() => {
+    if (!preferences) throw new Error('Preferences not configured');
+    const { latitude, longitude, city } = preferences.location;
+    return api.getAirQuality(latitude, longitude, city);
   }, [preferences]);
 
-  useEffect(() => {
-    fetchAqi();
-  }, [fetchAqi]);
+  const {
+    data,
+    loading,
+    error,
+    refreshing,
+    refetch,
+  } = useApiData({
+    fetcher,
+    enabled: Boolean(preferences),
+    errorMessage: 'Failed to fetch air quality detail',
+  });
 
   if (!preferences) {
     return (
@@ -64,7 +55,7 @@ export const AirQualityDetailPage: React.FC = () => {
         <ErrorState
           title="Could not load air quality detail"
           message={error}
-          onRetry={() => fetchAqi()}
+          onRetry={() => refetch()}
         />
       </div>
     );
@@ -77,7 +68,7 @@ export const AirQualityDetailPage: React.FC = () => {
       {/* 1. Main AQI Overview */}
       <AqiDisplay
         data={data}
-        onRefresh={() => fetchAqi(true)}
+        onRefresh={() => refetch(true)}
         isRefreshing={refreshing}
       />
 

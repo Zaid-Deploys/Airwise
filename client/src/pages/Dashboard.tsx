@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useEffect, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { usePreferences } from '../store/preferences.js';
 import { api } from '../services/api.js';
-import type { AirQualityData, DailyActionPlan } from '../types/index.js';
+import { useApiData } from '../hooks/use-api-data.js';
 import { AqiDisplay } from '../components/air-quality/AqiDisplay.js';
 import { ActionCard } from '../components/action-plan/ActionCard.js';
 import { Card } from '../components/ui/Card.js';
@@ -19,17 +19,12 @@ import {
   ShieldAlert,
   Flame,
   CheckCircle,
+  AlertCircle,
 } from 'lucide-react';
 
 export const Dashboard: React.FC = () => {
   const navigate = useNavigate();
   const { preferences, hasOnboarded } = usePreferences();
-
-  const [aqData, setAqData] = useState<AirQualityData | null>(null);
-  const [actionPlan, setActionPlan] = useState<DailyActionPlan | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
 
   // If not onboarded, redirect to onboarding wizard
   useEffect(() => {
@@ -38,45 +33,57 @@ export const Dashboard: React.FC = () => {
     }
   }, [hasOnboarded, navigate]);
 
-  const loadDashboardData = useCallback(async (isManualRefresh = false) => {
-    if (!preferences) return;
-
-    if (isManualRefresh) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
-    setError(null);
-
-    try {
-      const { latitude, longitude, city } = preferences.location;
-      // 1. Fetch live air quality
-      const aq = await api.getAirQuality(latitude, longitude, city);
-      setAqData(aq);
-
-      // 2. Fetch personalized action plan
-      const plan = await api.getActionPlan(preferences);
-      setActionPlan(plan);
-    } catch (err) {
-      console.error('Dashboard load failed:', err);
-      setError(err instanceof Error ? err.message : 'Failed to load air quality data');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+  const fetchAq = useCallback(() => {
+    if (!preferences) throw new Error('Preferences not configured');
+    const { latitude, longitude, city } = preferences.location;
+    return api.getAirQuality(latitude, longitude, city);
   }, [preferences]);
 
-  useEffect(() => {
-    if (preferences) {
-      loadDashboardData();
-    }
-  }, [loadDashboardData, preferences]);
+  const fetchPlan = useCallback(() => {
+    if (!preferences) throw new Error('Preferences not configured');
+    return api.getActionPlan(preferences);
+  }, [preferences]);
+
+  const isEnabled = Boolean(preferences && hasOnboarded);
+
+  // Independent data-fetching hooks for partial-failure resilience
+  const {
+    data: aqData,
+    loading: aqLoading,
+    error: aqError,
+    refreshing: aqRefreshing,
+    refetch: refetchAq,
+  } = useApiData({
+    fetcher: fetchAq,
+    enabled: isEnabled,
+    errorMessage: 'Failed to load air quality data',
+  });
+
+  const {
+    data: actionPlan,
+    loading: planLoading,
+    error: planError,
+    refreshing: planRefreshing,
+    refetch: refetchPlan,
+  } = useApiData({
+    fetcher: fetchPlan,
+    enabled: isEnabled,
+    errorMessage: 'Failed to load daily action plan',
+  });
+
+  const loadDashboardData = useCallback(
+    async (isManualRefresh = false) => {
+      await Promise.allSettled([refetchAq(isManualRefresh), refetchPlan(isManualRefresh)]);
+    },
+    [refetchAq, refetchPlan]
+  );
 
   if (!preferences) {
     return null;
   }
 
-  if (loading) {
+  // Initial loading skeleton when neither dataset is available yet
+  if (!aqData && !actionPlan && (aqLoading || planLoading)) {
     return (
       <div className="space-y-6 max-w-5xl mx-auto py-4">
         <div className="h-44 bg-surface-200 rounded-xl animate-pulse" />
@@ -88,12 +95,13 @@ export const Dashboard: React.FC = () => {
     );
   }
 
-  if (error && !aqData) {
+  // Full-page error only when NO essential data is available
+  if (!aqData && !actionPlan && (aqError || planError)) {
     return (
       <div className="py-12">
         <ErrorState
           title="Could not connect to environmental services"
-          message={error}
+          message={aqError || planError || 'Services are temporarily unavailable'}
           onRetry={() => loadDashboardData()}
         />
       </div>
@@ -110,6 +118,7 @@ export const Dashboard: React.FC = () => {
     .slice(0, 3);
 
   const fallbackActions = topPriorityActions.length > 0 ? topPriorityActions : allActions.slice(0, 3);
+  const isRefreshing = aqRefreshing || planRefreshing;
 
   return (
     <div className="space-y-8 max-w-5xl mx-auto py-2">
@@ -118,8 +127,28 @@ export const Dashboard: React.FC = () => {
         <AqiDisplay
           data={aqData}
           onRefresh={() => loadDashboardData(true)}
-          isRefreshing={refreshing}
+          isRefreshing={isRefreshing}
         />
+      )}
+
+      {/* Non-blocking notice if AQI failed but Action Plan loaded */}
+      {!aqData && aqError && (
+        <Card className="p-4 bg-amber-50 border-amber-200 text-amber-950 flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="space-y-1 flex-1">
+            <h3 className="text-sm font-bold">Live Air Quality Temporarily Unavailable</h3>
+            <p className="text-xs text-amber-800">{aqError}</p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => refetchAq(true)}
+            isLoading={aqRefreshing}
+            className="bg-white hover:bg-amber-100 shrink-0 text-xs"
+          >
+            Retry AQI
+          </Button>
+        </Card>
       )}
 
       {/* 2. DAILY KEY MESSAGE BANNER */}
@@ -160,28 +189,58 @@ export const Dashboard: React.FC = () => {
             </p>
           </div>
 
-          <Link
-            to="/action-plan"
-            className="hidden sm:inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:text-brand-800"
-          >
-            <span>View Full Timeline ({allActions.length} actions)</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
+          {actionPlan && (
+            <Link
+              to="/action-plan"
+              className="hidden sm:inline-flex items-center gap-1 text-xs font-semibold text-brand-700 hover:text-brand-800"
+            >
+              <span>View Full Timeline ({allActions.length} actions)</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          )}
         </div>
 
-        <div className="space-y-3">
-          {fallbackActions.map(rec => (
-            <ActionCard key={rec.id} recommendation={rec} />
-          ))}
-        </div>
+        {planLoading && !actionPlan && (
+          <div className="space-y-3">
+            <CardSkeleton />
+            <CardSkeleton />
+          </div>
+        )}
 
-        <div className="sm:hidden text-center pt-2">
-          <Link to="/action-plan">
-            <Button variant="outline" size="sm" className="w-full">
-              View All {allActions.length} Actions
+        {!actionPlan && planError && (
+          <Card className="p-5 bg-surface-50 border-surface-200 text-center space-y-2">
+            <p className="text-xs text-surface-600">
+              Personalized daily recommendations could not be generated at this moment.
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => refetchPlan(true)}
+              isLoading={planRefreshing}
+              className="text-xs"
+            >
+              Retry Plan Generation
             </Button>
-          </Link>
-        </div>
+          </Card>
+        )}
+
+        {actionPlan && (
+          <div className="space-y-3">
+            {fallbackActions.map(rec => (
+              <ActionCard key={rec.id} recommendation={rec} />
+            ))}
+          </div>
+        )}
+
+        {actionPlan && (
+          <div className="sm:hidden text-center pt-2">
+            <Link to="/action-plan">
+              <Button variant="outline" size="sm" className="w-full">
+                View All {allActions.length} Actions
+              </Button>
+            </Link>
+          </div>
+        )}
       </div>
 
       {/* 4. FEATURE QUICK LAUNCHPAD */}

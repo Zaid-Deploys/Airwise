@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 import { usePreferences } from '../store/preferences.js';
 import { api } from '../services/api.js';
-import type { DailyActionPlan, Recommendation, TimeOfDay } from '../types/index.js';
+import { useApiData } from '../hooks/use-api-data.js';
+import type { Recommendation, TimeOfDay } from '../types/index.js';
 import { ActionCard } from '../components/action-plan/ActionCard.js';
 import { Card } from '../components/ui/Card.js';
 import { Button } from '../components/ui/Button.js';
@@ -20,35 +21,25 @@ import {
 
 export const DailyActionPlanPage: React.FC = () => {
   const { preferences } = usePreferences();
-
-  const [plan, setPlan] = useState<DailyActionPlan | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'all' | TimeOfDay>('all');
   const [completedMap, setCompletedMap] = useState<Record<string, boolean>>({});
 
-  const fetchPlan = useCallback(async (isManual = false) => {
-    if (!preferences) return;
-    if (isManual) setRefreshing(true);
-    else setLoading(true);
-    setError(null);
-
-    try {
-      const res = await api.getActionPlan(preferences);
-      setPlan(res);
-    } catch (err) {
-      console.error('Failed to load action plan:', err);
-      setError(err instanceof Error ? err.message : 'Could not generate action plan');
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
+  const fetcher = useCallback(() => {
+    if (!preferences) throw new Error('Preferences not configured');
+    return api.getActionPlan(preferences);
   }, [preferences]);
 
-  useEffect(() => {
-    fetchPlan();
-  }, [fetchPlan]);
+  const {
+    data: plan,
+    loading,
+    refreshing,
+    error,
+    refetch: fetchPlan,
+  } = useApiData({
+    fetcher,
+    enabled: Boolean(preferences),
+    errorMessage: 'Could not generate action plan',
+  });
 
   const handleToggleComplete = (id: string, isCompleted: boolean) => {
     setCompletedMap(prev => ({ ...prev, [id]: isCompleted }));

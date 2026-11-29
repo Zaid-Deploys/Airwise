@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback } from 'react';
 import { usePreferences } from '../store/preferences.js';
 import { api } from '../services/api.js';
-import type { SustainableAlternative } from '../types/index.js';
+import { useApiData } from '../hooks/use-api-data.js';
 import { AlternativeCard } from '../components/sustainable/AlternativeCard.js';
 import { Card } from '../components/ui/Card.js';
 import { CardSkeleton } from '../components/ui/Skeleton.js';
@@ -10,29 +10,25 @@ import { Sparkles, Shield, Leaf } from 'lucide-react';
 
 export const SustainableAlternativesPage: React.FC = () => {
   const { preferences } = usePreferences();
-  const [alternatives, setAlternatives] = useState<SustainableAlternative[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
-  const fetchAlternatives = useCallback(async () => {
-    if (!preferences) return;
-    setLoading(true);
-    setError(null);
-
-    try {
-      const res = await api.getSustainableAlternatives(preferences);
-      setAlternatives(res);
-    } catch (err) {
-      console.error('Failed to load sustainable alternatives:', err);
-      setError(err instanceof Error ? err.message : 'Could not generate sustainable alternatives');
-    } finally {
-      setLoading(false);
-    }
+  const fetcher = useCallback(() => {
+    if (!preferences) throw new Error('Preferences not configured');
+    return api.getSustainableAlternatives(preferences);
   }, [preferences]);
 
-  useEffect(() => {
-    fetchAlternatives();
-  }, [fetchAlternatives]);
+  const {
+    data: alternativesData,
+    loading,
+    error,
+    refetch: fetchAlternatives,
+  } = useApiData({
+    fetcher,
+    enabled: Boolean(preferences),
+    errorMessage: 'Could not generate sustainable alternatives',
+    initialData: [],
+  });
+
+  const alternatives = alternativesData ?? [];
 
   if (!preferences) {
     return (
